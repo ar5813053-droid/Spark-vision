@@ -20,11 +20,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Rear-camera acquisition via CameraX → SurfaceTexture (GL_TEXTURE_EXTERNAL_OES).
  *
- * Orientation contract:
- * - [targetRotation] is the activity display rotation (Surface.ROTATION_*).
- * - CameraX Preview uses that targetRotation so SurfaceTexture.getTransformMatrix()
- *   maps the buffer into upright display space.
- * - OpenGL applies ONLY that matrix — no extra software 90°.
+ * Orientation follows normal CameraX preview rules:
+ * - Preview.targetRotation tracks the window display rotation.
+ * - OpenGL samples with SurfaceTexture.getTransformMatrix() only.
+ * - No manual sensor-to-display rotation is applied in app code.
  */
 class CameraController(
     private val context: Context

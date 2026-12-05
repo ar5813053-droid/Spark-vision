@@ -1,5 +1,6 @@
 package com.feathertech.sparkvision.ui.spatial
 
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.Bundle
@@ -22,9 +23,12 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * Landscape immersive stereo VR activity.
- * Display is locked to sensorLandscape; camera targetRotation follows the
- * window display rotation so SurfaceTexture transforms upright the feed.
+ * Immersive stereo activity.
+ *
+ * Orientation follows the device (fullSensor). CameraX Preview.targetRotation
+ * is kept in sync with the window display rotation so the camera behaves like
+ * a normal system camera preview. Stereo is only a side-by-side split of that
+ * upright feed — no extra GL rotation.
  */
 class SpatialActivity : ComponentActivity() {
 
@@ -122,6 +126,7 @@ class SpatialActivity : ComponentActivity() {
         }
     }
 
+    /** Window display rotation — same source a normal PreviewView would use. */
     private fun currentDisplayRotation(): Int {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             display?.rotation ?: Surface.ROTATION_0
@@ -141,6 +146,20 @@ class SpatialActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Keep CameraX targetRotation aligned with the display when the user
+     * rotates the phone (portrait ↔ landscape). This is the normal CameraX
+     * preview path — no custom sensor math.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val rotation = currentDisplayRotation()
+        cameraController.updateTargetRotation(rotation)
+        syncRendererFromCamera()
+        statusOverlay.text = "Orientation change → targetRotation=$rotation " +
+            "(${CameraOrientation.displayRotationToDegrees(rotation)}°)"
+    }
+
     private fun syncRendererFromCamera() {
         val dbg = cameraController.debugInfo()
         glView.setCameraBufferSize(
@@ -148,21 +167,28 @@ class SpatialActivity : ComponentActivity() {
                 android.util.Size(dbg.bufferWidth, dbg.bufferHeight)
             } else null
         )
+        // Pass CameraX TransformationInfo.rotationDegrees only (usually 0 when
+        // targetRotation is correct). Renderer does not invent extra rotation.
         glView.setTransformRotationDegrees(dbg.transformationRotationDegrees)
     }
 
     private fun updateDebugOverlay(fps: Float) {
         val d = cameraController.debugInfo()
         val crop = d.cropRect?.let { "${it.width()}x${it.height()}" } ?: "—"
+        val orient = resources.configuration.orientation
+        val orientLabel = when (orient) {
+            Configuration.ORIENTATION_PORTRAIT -> "portrait"
+            Configuration.ORIENTATION_LANDSCAPE -> "landscape"
+            else -> "other"
+        }
         statusOverlay.text = buildString {
             append("FPS ${"%.0f".format(fps)} | ${d.state}")
+            append(" | $orientLabel")
             append(" | buf ${d.bufferWidth}x${d.bufferHeight}")
-            append(" | sensor ${d.sensorOrientation}°")
             append(" | disp ${d.displayRotation}(${d.displayDegrees}°)")
             append(" | target ${d.targetRotation}")
             append(" | xf ${d.transformationRotationDegrees}°")
             append(" | crop $crop")
-            append(" | camXF=${d.hasCameraTransform}")
             append("\nTap=recenter · Long-press=exit")
         }
         syncRendererFromCamera()

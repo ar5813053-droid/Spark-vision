@@ -38,7 +38,7 @@
             android:name=".ui.spatial.SpatialActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="fullSensor"
             android:theme="@style/Theme.SparkVision.Immersive" />
     </application>
 </manifest>
