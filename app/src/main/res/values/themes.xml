@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SparkVision" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#FF0A0A0C</item>
+        <item name="android:navigationBarColor">#FF0A0A0C</item>
+        <item name="android:windowBackground">#FF0A0A0C</item>
+        <item name="android:colorPrimary">#FF6EB5FF</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.SparkVision.Immersive" parent="Theme.SparkVision">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

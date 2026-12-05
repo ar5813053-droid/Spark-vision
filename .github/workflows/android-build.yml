@@ -1,0 +1,61 @@
+name: Android Debug Build
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew || true
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate Gradle wrapper
+        run: |
+          if [ ! -f gradlew ]; then
+            echo "gradlew missing — generating wrapper"
+            gradle wrapper --gradle-version 8.9
+            chmod +x gradlew
+          fi
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: spark-vision-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Summary
+        run: |
+          echo "## Spark Vision Phase 1 Build" >> $GITHUB_STEP_SUMMARY
+          echo "- Unit tests: executed" >> $GITHUB_STEP_SUMMARY
+          echo "- Debug APK: uploaded as artifact \`spark-vision-debug-apk\`" >> $GITHUB_STEP_SUMMARY
+          ls -la app/build/outputs/apk/debug/ || true

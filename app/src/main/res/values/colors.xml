@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="spark_black">#FF0A0A0C</color>
+    <color name="spark_graphite">#FF1C1C1E</color>
+    <color name="spark_glass">#CC1C1C1E</color>
+    <color name="spark_silver">#FFE8E8ED</color>
+    <color name="spark_blue">#FF6EB5FF</color>
+    <color name="spark_blue_dim">#FF3A7BD5</color>
+    <color name="spark_accent">#FF64D2FF</color>
+    <color name="spark_error">#FFFF6B6B</color>
+    <color name="spark_success">#FF30D158</color>
+</resources>
