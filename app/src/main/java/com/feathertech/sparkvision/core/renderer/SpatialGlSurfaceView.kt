@@ -8,9 +8,6 @@ import android.util.Size
 import com.feathertech.sparkvision.common.model.CalibrationSettings
 import com.feathertech.sparkvision.core.sensors.OrientationTracker
 
-/**
- * Dedicated GLSurfaceView for stereo spatial rendering.
- */
 class SpatialGlSurfaceView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
@@ -45,6 +42,10 @@ class SpatialGlSurfaceView @JvmOverloads constructor(
 
     fun setCameraBufferSize(size: Size?) {
         stereoRenderer?.cameraBufferSize = size
+    }
+
+    fun setTransformRotationDegrees(degrees: Int) {
+        stereoRenderer?.transformRotationDegrees = degrees
     }
 
     fun releaseRenderer() {

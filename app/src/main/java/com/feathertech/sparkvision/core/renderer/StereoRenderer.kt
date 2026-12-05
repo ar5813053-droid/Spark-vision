@@ -9,6 +9,7 @@ import android.opengl.Matrix
 import android.util.Log
 import android.util.Size
 import com.feathertech.sparkvision.common.model.CalibrationSettings
+import com.feathertech.sparkvision.core.camera.CameraOrientation
 import com.feathertech.sparkvision.core.sensors.OrientationTracker
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -44,6 +45,10 @@ class StereoRenderer(
     /** Camera buffer size from CameraX (width x height of the SurfaceTexture buffer). */
     @Volatile
     var cameraBufferSize: Size? = null
+
+    /** SurfaceRequest.TransformationInfo.rotationDegrees (runtime). */
+    @Volatile
+    var transformRotationDegrees: Int = 0
 
     private var surfaceWidth = 1
     private var surfaceHeight = 1
@@ -192,35 +197,24 @@ class StereoRenderer(
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTextureId)
         GLES30.glUniform1i(camTextureLoc, 0)
 
-        // Aspect-correct center-crop (cover) so the camera is not stretched.
-        // After SurfaceTexture transform, the visible content aspect matches
-        // the sensor buffer aspect in display space.
+        // Aspect-correct center-crop after accounting for transform rotation.
+        // SurfaceTexture matrix uprights the image; if rotation is 90/270 the
+        // effective displayed aspect is swapped relative to the buffer size.
         val buf = cameraBufferSize
-        val bufferAspect = if (buf != null && buf.height > 0) {
-            // Buffer is in sensor orientation; after ST transform the displayed
-            // aspect for a landscape target is typically width/height of buffer
-            // when rotation is 0/180, or height/width when 90/270. Cover using
-            // max dimension ratio vs eye viewport is stable for VR passthrough.
-            buf.width.toFloat() / buf.height.toFloat()
+        val imageAspect = if (buf != null && buf.height > 0) {
+            CameraOrientation.uprightAspectRatio(
+                buf.width,
+                buf.height,
+                transformRotationDegrees
+            )
         } else {
             16f / 9f
         }
 
-        // Prefer treating the transformed image as matching bufferAspect in
-        // landscape VR. If buffer is 4:3 (1280x960) and eye is ~1.0, crop sides.
-        var scaleX = 1f
-        var scaleY = 1f
-        if (bufferAspect > eyeAspect) {
-            // Image wider than viewport → scale X up (crop left/right)
-            scaleX = bufferAspect / eyeAspect
-        } else {
-            // Image taller than viewport → scale Y up (crop top/bottom)
-            scaleY = eyeAspect / bufferAspect
-        }
-
+        val (coverX, coverY) = CameraOrientation.coverScale(imageAspect, eyeAspect)
         val userScale = settings.imageScale
-        scaleX *= userScale
-        scaleY *= userScale
+        val scaleX = coverX * userScale
+        val scaleY = coverY * userScale
 
         val hOff = when (eye) {
             EyeCamera.Eye.LEFT -> -settings.horizontalAlign + settings.ipdOffset

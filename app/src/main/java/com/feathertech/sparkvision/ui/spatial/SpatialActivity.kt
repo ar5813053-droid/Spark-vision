@@ -15,14 +15,16 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.feathertech.sparkvision.SparkVisionApp
 import com.feathertech.sparkvision.core.camera.CameraController
+import com.feathertech.sparkvision.core.camera.CameraOrientation
 import com.feathertech.sparkvision.core.renderer.SpatialGlSurfaceView
 import com.feathertech.sparkvision.core.sensors.SensorController
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * Full-screen landscape immersive activity hosting the stereo GL surface,
- * camera pipeline, and orientation sensors.
+ * Landscape immersive stereo VR activity.
+ * Display is locked to sensorLandscape; camera targetRotation follows the
+ * window display rotation so SurfaceTexture transforms upright the feed.
  */
 class SpatialActivity : ComponentActivity() {
 
@@ -58,14 +60,14 @@ class SpatialActivity : ComponentActivity() {
 
         statusOverlay = TextView(this).apply {
             setTextColor(0xAAE8E8ED.toInt())
-            textSize = 11f
-            setPadding(24, 24, 24, 24)
+            textSize = 10f
+            setPadding(16, 16, 16, 16)
             text = "Starting…"
         }
         root.addView(
             statusOverlay,
             FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
             )
         )
@@ -82,7 +84,7 @@ class SpatialActivity : ComponentActivity() {
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 120 }
+            ).apply { topMargin = 140 }
         )
 
         statusOverlay.setOnLongClickListener {
@@ -91,41 +93,25 @@ class SpatialActivity : ComponentActivity() {
         }
         statusOverlay.setOnClickListener {
             sensorController.recenter()
-            statusOverlay.text =
-                statusOverlay.text.toString().replace(Regex("\\| Recentered.*"), "") + " | Recentered"
         }
 
         setContentView(root)
 
         cameraController = CameraController(this)
         sensorController = SensorController(this)
-
         val app = application as SparkVisionApp
 
         glView.initRenderer(
             orientationTracker = sensorController.orientationTracker,
             onSurfaceTextureReady = { st ->
                 surfaceTextureReady = st
-                runOnUiThread {
-                    startCameraWithDisplayRotation(st)
-                }
+                runOnUiThread { startCameraWithDisplayRotation(st) }
             },
             onFpsUpdate = { fps ->
-                runOnUiThread {
-                    val camState = cameraController.state.name
-                    val res = cameraController.activeResolution
-                    val resStr = res?.let { "${it.width}x${it.height}" } ?: "—"
-                    val rot = cameraController.targetRotation
-                    statusOverlay.text =
-                        "FPS ${"%.0f".format(fps)} | Cam $camState $resStr | rot=$rot | Tap=recenter · Long-press=exit"
-                    // Keep renderer buffer size in sync for aspect math
-                    glView.setCameraBufferSize(res)
-                }
+                runOnUiThread { updateDebugOverlay(fps) }
             },
             onGlInfo = { info ->
-                runOnUiThread {
-                    statusOverlay.text = "GL: $info"
-                }
+                runOnUiThread { statusOverlay.text = "GL: $info" }
             }
         )
 
@@ -136,7 +122,6 @@ class SpatialActivity : ComponentActivity() {
         }
     }
 
-    /** Current window display rotation (Surface.ROTATION_*). */
     private fun currentDisplayRotation(): Int {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             display?.rotation ?: Surface.ROTATION_0
@@ -151,9 +136,36 @@ class SpatialActivity : ComponentActivity() {
         cameraController.start(this, st, rotation) { state ->
             runOnUiThread {
                 updateCameraStatus(state)
-                glView.setCameraBufferSize(cameraController.activeResolution)
+                syncRendererFromCamera()
             }
         }
+    }
+
+    private fun syncRendererFromCamera() {
+        val dbg = cameraController.debugInfo()
+        glView.setCameraBufferSize(
+            if (dbg.bufferWidth > 0 && dbg.bufferHeight > 0) {
+                android.util.Size(dbg.bufferWidth, dbg.bufferHeight)
+            } else null
+        )
+        glView.setTransformRotationDegrees(dbg.transformationRotationDegrees)
+    }
+
+    private fun updateDebugOverlay(fps: Float) {
+        val d = cameraController.debugInfo()
+        val crop = d.cropRect?.let { "${it.width()}x${it.height()}" } ?: "—"
+        statusOverlay.text = buildString {
+            append("FPS ${"%.0f".format(fps)} | ${d.state}")
+            append(" | buf ${d.bufferWidth}x${d.bufferHeight}")
+            append(" | sensor ${d.sensorOrientation}°")
+            append(" | disp ${d.displayRotation}(${d.displayDegrees}°)")
+            append(" | target ${d.targetRotation}")
+            append(" | xf ${d.transformationRotationDegrees}°")
+            append(" | crop $crop")
+            append(" | camXF=${d.hasCameraTransform}")
+            append("\nTap=recenter · Long-press=exit")
+        }
+        syncRendererFromCamera()
     }
 
     private fun updateCameraStatus(state: CameraController.State) {
@@ -164,11 +176,10 @@ class SpatialActivity : ComponentActivity() {
                     "Camera error: ${cameraController.lastError}\nTap status to retry or long-press to exit."
                 errorOverlay.setOnClickListener {
                     surfaceTextureReady?.let { st ->
-                        val rotation = currentDisplayRotation()
-                        cameraController.restart(this, st, rotation) { s ->
+                        cameraController.restart(this, st, currentDisplayRotation()) { s ->
                             runOnUiThread {
                                 updateCameraStatus(s)
-                                glView.setCameraBufferSize(cameraController.activeResolution)
+                                syncRendererFromCamera()
                             }
                         }
                     }
@@ -176,9 +187,9 @@ class SpatialActivity : ComponentActivity() {
             }
             CameraController.State.RUNNING -> {
                 errorOverlay.visibility = View.GONE
-                glView.setCameraBufferSize(cameraController.activeResolution)
+                syncRendererFromCamera()
             }
-            else -> { /* STARTING / IDLE / STOPPED */ }
+            else -> {}
         }
     }
 
@@ -186,9 +197,7 @@ class SpatialActivity : ComponentActivity() {
         super.onResume()
         glView.onResume()
         sensorController.start()
-        // Keep target rotation current (reverse landscape etc.)
-        val rotation = currentDisplayRotation()
-        cameraController.updateTargetRotation(rotation)
+        cameraController.updateTargetRotation(currentDisplayRotation())
         surfaceTextureReady?.let { st ->
             if (cameraController.state != CameraController.State.RUNNING) {
                 startCameraWithDisplayRotation(st)

@@ -1,6 +1,7 @@
 package com.feathertech.sparkvision.core.camera
 
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.util.Log
 import android.util.Size
@@ -17,12 +18,13 @@ import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Manages rear-camera acquisition via CameraX and feeds frames into a
- * SurfaceTexture owned by the OpenGL renderer (GL_TEXTURE_EXTERNAL_OES).
+ * Rear-camera acquisition via CameraX → SurfaceTexture (GL_TEXTURE_EXTERNAL_OES).
  *
- * Orientation is driven by [targetRotation] (Surface.ROTATION_*) so CameraX
- * produces buffers whose SurfaceTexture transform matrix maps correctly
- * into the landscape immersive viewports.
+ * Orientation contract:
+ * - [targetRotation] is the activity display rotation (Surface.ROTATION_*).
+ * - CameraX Preview uses that targetRotation so SurfaceTexture.getTransformMatrix()
+ *   maps the buffer into upright display space.
+ * - OpenGL applies ONLY that matrix — no extra software 90°.
  */
 class CameraController(
     private val context: Context
@@ -33,35 +35,35 @@ class CameraController(
     }
 
     enum class State {
-        IDLE,
-        STARTING,
-        RUNNING,
-        ERROR,
-        STOPPED
+        IDLE, STARTING, RUNNING, ERROR, STOPPED
     }
 
-    @Volatile
-    var state: State = State.IDLE
-        private set
+    data class DebugInfo(
+        val state: State = State.IDLE,
+        val bufferWidth: Int = 0,
+        val bufferHeight: Int = 0,
+        val displayRotation: Int = Surface.ROTATION_0,
+        val displayDegrees: Int = 0,
+        val targetRotation: Int = Surface.ROTATION_0,
+        val sensorOrientation: Int = -1,
+        val transformationRotationDegrees: Int = 0,
+        val cropRect: Rect? = null,
+        val hasCameraTransform: Boolean = false,
+        val lensFacing: String = "back",
+        val error: String? = null
+    )
 
-    @Volatile
-    var lastError: String? = null
+    @Volatile var state: State = State.IDLE
         private set
-
-    @Volatile
-    var activeResolution: Size? = null
+    @Volatile var lastError: String? = null
         private set
-
-    /**
-     * Latest transformation info from CameraX (rotationDegrees relative to
-     * the target rotation, crop rect in buffer coordinates).
-     */
-    @Volatile
-    var transformationInfo: SurfaceRequest.TransformationInfo? = null
+    @Volatile var activeResolution: Size? = null
         private set
-
-    @Volatile
-    var targetRotation: Int = Surface.ROTATION_0
+    @Volatile var transformationInfo: SurfaceRequest.TransformationInfo? = null
+        private set
+    @Volatile var targetRotation: Int = Surface.ROTATION_0
+        private set
+    @Volatile var sensorOrientation: Int = -1
         private set
 
     private var cameraProvider: ProcessCameraProvider? = null
@@ -69,14 +71,27 @@ class CameraController(
     private var surfaceTexture: SurfaceTexture? = null
     private var surface: Surface? = null
     private val isBound = AtomicBoolean(false)
-
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(context)
 
-    /**
-     * Bind the rear camera to [surfaceTexture].
-     * @param displayRotation one of Surface.ROTATION_0/90/180/270 from the
-     *        activity window (must match the landscape immersive display).
-     */
+    fun debugInfo(): DebugInfo {
+        val info = transformationInfo
+        val res = activeResolution
+        return DebugInfo(
+            state = state,
+            bufferWidth = res?.width ?: 0,
+            bufferHeight = res?.height ?: 0,
+            displayRotation = targetRotation,
+            displayDegrees = CameraOrientation.displayRotationToDegrees(targetRotation),
+            targetRotation = targetRotation,
+            sensorOrientation = sensorOrientation,
+            transformationRotationDegrees = info?.rotationDegrees ?: 0,
+            cropRect = info?.cropRect,
+            hasCameraTransform = info?.hasCameraTransform() ?: false,
+            lensFacing = "back",
+            error = lastError
+        )
+    }
+
     fun start(
         lifecycleOwner: LifecycleOwner,
         surfaceTexture: SurfaceTexture,
@@ -92,10 +107,9 @@ class CameraController(
         state = State.STARTING
         onStateChanged(state)
 
-        val future = ProcessCameraProvider.getInstance(context)
-        future.addListener({
+        ProcessCameraProvider.getInstance(context).addListener({
             try {
-                val provider = future.get()
+                val provider = ProcessCameraProvider.getInstance(context).get()
                 cameraProvider = provider
                 bindPreview(lifecycleOwner, surfaceTexture, displayRotation, provider, onStateChanged)
             } catch (e: Exception) {
@@ -126,53 +140,55 @@ class CameraController(
                 )
                 .build()
 
-            // Critical: tell CameraX the display rotation so SurfaceTexture
-            // transform matrix + crop align with the landscape GL viewports.
-            val previewBuilder = Preview.Builder()
+            preview = Preview.Builder()
                 .setResolutionSelector(resolutionSelector)
                 .setTargetRotation(displayRotation)
-
-            preview = previewBuilder.build().also { p ->
-                p.setSurfaceProvider { request ->
-                    val resolution = request.resolution
-                    activeResolution = resolution
-                    Log.i(
-                        TAG,
-                        "Camera surface requested: ${resolution.width}x${resolution.height} " +
-                            "targetRotation=$displayRotation"
-                    )
-
-                    surfaceTexture.setDefaultBufferSize(resolution.width, resolution.height)
-                    val s = Surface(surfaceTexture)
-                    surface = s
-
-                    // Receive rotation / crop updates if the display changes
-                    request.setTransformationInfoListener(mainExecutor) { info ->
-                        transformationInfo = info
+                .build()
+                .also { p ->
+                    p.setSurfaceProvider { request ->
+                        val resolution = request.resolution
+                        activeResolution = resolution
                         Log.i(
                             TAG,
-                            "TransformationInfo rotationDegrees=${info.rotationDegrees} " +
-                                "crop=${info.cropRect}"
+                            "Surface ${resolution.width}x${resolution.height} " +
+                                "targetRotation=$displayRotation " +
+                                "(${CameraOrientation.displayRotationToDegrees(displayRotation)}°)"
                         )
-                    }
 
-                    request.provideSurface(s, mainExecutor) { result ->
-                        Log.d(TAG, "Surface result: $result")
-                        s.release()
-                        if (surface === s) {
-                            surface = null
+                        surfaceTexture.setDefaultBufferSize(resolution.width, resolution.height)
+                        val s = Surface(surfaceTexture)
+                        surface = s
+
+                        request.setTransformationInfoListener(mainExecutor) { info ->
+                            transformationInfo = info
+                            Log.i(
+                                TAG,
+                                "Transform rotationDegrees=${info.rotationDegrees} " +
+                                    "crop=${info.cropRect} hasCameraTransform=${info.hasCameraTransform()}"
+                            )
+                        }
+
+                        request.provideSurface(s, mainExecutor) { result ->
+                            Log.d(TAG, "Surface result: $result")
+                            s.release()
+                            if (surface === s) surface = null
                         }
                     }
                 }
-            }
 
-            val selector = CameraSelector.DEFAULT_BACK_CAMERA
-            provider.bindToLifecycle(lifecycleOwner, selector, preview)
+            val camera = provider.bindToLifecycle(
+                lifecycleOwner,
+                CameraSelector.DEFAULT_BACK_CAMERA,
+                preview
+            )
+            // Degrees the sensor is rotated relative to the device's natural orientation.
+            sensorOrientation = camera.cameraInfo.sensorRotationDegrees
+
             isBound.set(true)
             state = State.RUNNING
             lastError = null
             onStateChanged(state)
-            Log.i(TAG, "Camera bound successfully targetRotation=$displayRotation")
+            Log.i(TAG, "Bound sensorOrientation=$sensorOrientation° targetRotation=$displayRotation")
         } catch (e: Exception) {
             Log.e(TAG, "Bind failed", e)
             lastError = e.message ?: "Bind failure"
@@ -181,10 +197,6 @@ class CameraController(
         }
     }
 
-    /**
-     * Update target rotation if the display rotated (e.g. reverse landscape).
-     * Rebinds preview so CameraX recomputes the transform.
-     */
     fun updateTargetRotation(rotation: Int) {
         if (rotation == targetRotation) return
         targetRotation = rotation
@@ -200,7 +212,6 @@ class CameraController(
         }
         surface?.release()
         surface = null
-        // Do NOT release surfaceTexture — owned by GL renderer
         surfaceTexture = null
         preview = null
         isBound.set(false)
