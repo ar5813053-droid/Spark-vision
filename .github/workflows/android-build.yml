@@ -22,10 +22,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # Google removed the legacy "tools" package from the SDK repository.
-      # setup-android@v3 defaults included it and fails with:
-      #   Warning: Failed to find package 'tools'
-      # Install only modern packages (no "tools").
+      # Google removed the legacy "tools" package. Do not request it.
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
@@ -37,10 +34,12 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
 
       - name: Grant execute permission for gradlew
-        run: chmod +x gradlew || true
+        run: chmod +x gradlew
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Validate Gradle wrapper
         run: |
@@ -49,12 +48,39 @@ jobs:
             gradle wrapper --gradle-version 8.9
             chmod +x gradlew
           fi
+          ./gradlew --version
 
+      # Maven Central occasionally returns HTTP 429 under Actions load.
+      # Retry the Gradle tasks a few times with backoff.
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: |
+          set -e
+          for i in 1 2 3 4 5; do
+            echo "=== Unit tests attempt $i ==="
+            if ./gradlew testDebugUnitTest --stacktrace --no-daemon; then
+              echo "Unit tests succeeded on attempt $i"
+              exit 0
+            fi
+            echo "Attempt $i failed; waiting before retry..."
+            sleep $((i * 20))
+          done
+          echo "Unit tests failed after retries"
+          exit 1
 
       - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+        run: |
+          set -e
+          for i in 1 2 3 4 5; do
+            echo "=== Assemble debug attempt $i ==="
+            if ./gradlew assembleDebug --stacktrace --no-daemon; then
+              echo "Assemble succeeded on attempt $i"
+              exit 0
+            fi
+            echo "Attempt $i failed; waiting before retry..."
+            sleep $((i * 20))
+          done
+          echo "Assemble failed after retries"
+          exit 1
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
