@@ -6,6 +6,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * JVM unit tests for pure Kotlin math in EyeCamera.
+ * Methods that call android.opengl.Matrix require device/Robolectric and are not run here.
+ */
 class EyeCameraTest {
 
     @Test
@@ -19,28 +23,39 @@ class EyeCameraTest {
     }
 
     @Test
-    fun projectionMatrixIsFinite() {
-        val m = EyeCamera.projectionMatrix(EyeCamera.Eye.LEFT, aspect = 0.5f)
-        assertEquals(16, m.size)
-        m.forEach { assertTrue(it.isFinite()) }
+    fun ipdOffsetWidensOrNarrowsSeparation() {
+        val narrow = CalibrationSettings(ipdOffset = -0.1f)
+        val wide = CalibrationSettings(ipdOffset = 0.1f)
+        val narrowSep = EyeCamera.eyeWorldOffset(EyeCamera.Eye.RIGHT, narrow) -
+            EyeCamera.eyeWorldOffset(EyeCamera.Eye.LEFT, narrow)
+        val wideSep = EyeCamera.eyeWorldOffset(EyeCamera.Eye.RIGHT, wide) -
+            EyeCamera.eyeWorldOffset(EyeCamera.Eye.LEFT, wide)
+        assertTrue(wideSep > narrowSep)
     }
 
     @Test
-    fun cubeModelPlacesObjectAtNegativeZ() {
-        val m = EyeCamera.cubeModelMatrix(distance = 2.0f)
-        // Translation is in m[12], m[13], m[14] for column-major
-        assertEquals(0f, m[12], 0.001f)
-        assertEquals(0f, m[13], 0.001f)
-        assertEquals(-2.0f, m[14], 0.001f)
+    fun horizontalAlignShiftsBothEyesInSameDirection() {
+        val settings = CalibrationSettings(horizontalAlign = 0.15f)
+        val left = EyeCamera.eyeWorldOffset(EyeCamera.Eye.LEFT, settings)
+        val right = EyeCamera.eyeWorldOffset(EyeCamera.Eye.RIGHT, settings)
+        val leftDefault = EyeCamera.eyeWorldOffset(EyeCamera.Eye.LEFT, CalibrationSettings.DEFAULT)
+        val rightDefault = EyeCamera.eyeWorldOffset(EyeCamera.Eye.RIGHT, CalibrationSettings.DEFAULT)
+        assertEquals(leftDefault + 0.15f * 0.1f, left, 0.0001f)
+        assertEquals(rightDefault + 0.15f * 0.1f, right, 0.0001f)
     }
 
     @Test
     fun stereoViewportHalfWidthCalculation() {
-        // Documented layout: left [0, halfW), right [halfW, width)
         val width = 2400
         val halfW = width / 2
         assertEquals(1200, halfW)
-        assertEquals(0, 0) // left origin
-        assertEquals(halfW, halfW) // right origin
+        assertEquals(0, 0)
+        assertEquals(halfW, halfW)
+    }
+
+    @Test
+    fun defaultIpdIsApproximatelyHumanScale() {
+        val left = EyeCamera.eyeWorldOffset(EyeCamera.Eye.LEFT, CalibrationSettings.DEFAULT)
+        assertEquals(-0.032f, left, 0.0001f)
     }
 }
