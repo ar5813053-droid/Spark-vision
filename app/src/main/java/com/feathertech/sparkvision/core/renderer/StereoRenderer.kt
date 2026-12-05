@@ -7,6 +7,7 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.util.Log
+import android.util.Size
 import com.feathertech.sparkvision.common.model.CalibrationSettings
 import com.feathertech.sparkvision.core.sensors.OrientationTracker
 import java.nio.ByteBuffer
@@ -18,8 +19,12 @@ import javax.microedition.khronos.opengles.GL10
 /**
  * OpenGL ES 3.0 stereo renderer.
  * - Left half / right half viewports
- * - Camera passthrough via GL_TEXTURE_EXTERNAL_OES
+ * - Camera passthrough via GL_TEXTURE_EXTERNAL_OES + SurfaceTexture transform matrix
  * - Virtual test cube with per-eye projection
+ *
+ * Camera orientation is corrected solely by SurfaceTexture.getTransformMatrix()
+ * (fed by CameraX with the correct targetRotation). No extra 90° is applied
+ * in the shader, avoiding double rotation.
  */
 class StereoRenderer(
     private val context: Context,
@@ -36,39 +41,35 @@ class StereoRenderer(
     @Volatile
     var calibration: CalibrationSettings = CalibrationSettings.DEFAULT
 
+    /** Camera buffer size from CameraX (width x height of the SurfaceTexture buffer). */
+    @Volatile
+    var cameraBufferSize: Size? = null
+
     private var surfaceWidth = 1
     private var surfaceHeight = 1
 
-    // External camera texture
     private var cameraTextureId = 0
     private var surfaceTexture: SurfaceTexture? = null
     private val texTransform = FloatArray(16)
     private val frameAvailable = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    // Shader programs
     private var cameraProgram = 0
     private var solidProgram = 0
 
-    // Uniform / attrib locations
     private var camMvpLoc = -1
     private var camTexMatrixLoc = -1
     private var camTextureLoc = -1
     private var solidMvpLoc = -1
 
-    // Geometry
     private lateinit var quadBuffer: FloatBuffer
     private lateinit var quadTexBuffer: FloatBuffer
     private lateinit var cubeVertexBuffer: FloatBuffer
     private lateinit var cubeColorBuffer: FloatBuffer
     private lateinit var cubeIndexBuffer: java.nio.ShortBuffer
 
-    // Matrices
     private val mvpMatrix = FloatArray(16)
     private val modelMatrix = FloatArray(16)
-    private val viewMatrix = FloatArray(16)
-    private val projMatrix = FloatArray(16)
 
-    // FPS
     private var frameCount = 0
     private var lastFpsTime = System.nanoTime()
     private var currentFps = 0f
@@ -88,7 +89,6 @@ class StereoRenderer(
         onGlInfo(glRendererInfo)
         Log.i(TAG, "GL: $glRendererInfo")
 
-        // Create external OES texture
         val textures = IntArray(1)
         GLES30.glGenTextures(1, textures, 0)
         cameraTextureId = textures[0]
@@ -114,6 +114,9 @@ class StereoRenderer(
             GLES30.GL_CLAMP_TO_EDGE
         )
 
+        // Identity until first frame; getTransformMatrix fills this each frame.
+        Matrix.setIdentityM(texTransform, 0)
+
         surfaceTexture = SurfaceTexture(cameraTextureId).also { st ->
             st.setOnFrameAvailableListener {
                 frameAvailable.set(true)
@@ -121,7 +124,6 @@ class StereoRenderer(
             onSurfaceTextureReady(st)
         }
 
-        // Compile shaders
         cameraProgram = ShaderProgram.load(ShaderProgram.CAMERA_VERTEX, ShaderProgram.CAMERA_FRAGMENT)
         solidProgram = ShaderProgram.load(ShaderProgram.SOLID_VERTEX, ShaderProgram.SOLID_FRAGMENT)
 
@@ -142,9 +144,10 @@ class StereoRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        // Update camera texture on GL thread
         if (frameAvailable.compareAndSet(true, false)) {
             surfaceTexture?.updateTexImage()
+            // Single source of camera orientation: SurfaceTexture transform matrix
+            // produced by CameraX for the configured targetRotation.
             surfaceTexture?.getTransformMatrix(texTransform)
         }
 
@@ -155,15 +158,12 @@ class StereoRenderer(
         val headRot = orientationTracker.rotationMatrix
         val settings = calibration
 
-        // LEFT EYE
         GLES30.glViewport(0, 0, halfW, surfaceHeight)
         drawEye(EyeCamera.Eye.LEFT, eyeAspect, headRot, settings)
 
-        // RIGHT EYE
         GLES30.glViewport(halfW, 0, halfW, surfaceHeight)
         drawEye(EyeCamera.Eye.RIGHT, eyeAspect, headRot, settings)
 
-        // FPS
         frameCount++
         val now = System.nanoTime()
         if (now - lastFpsTime >= 1_000_000_000L) {
@@ -180,14 +180,11 @@ class StereoRenderer(
         headRot: FloatArray,
         settings: CalibrationSettings
     ) {
-        // Camera background (fullscreen quad in NDC with calibration scale/offset)
-        drawCameraQuad(eye, settings)
-
-        // Virtual cube
+        drawCameraQuad(eye, aspect, settings)
         drawCube(eye, aspect, headRot, settings)
     }
 
-    private fun drawCameraQuad(eye: EyeCamera.Eye, settings: CalibrationSettings) {
+    private fun drawCameraQuad(eye: EyeCamera.Eye, eyeAspect: Float, settings: CalibrationSettings) {
         if (cameraProgram == 0) return
 
         GLES30.glUseProgram(cameraProgram)
@@ -195,8 +192,36 @@ class StereoRenderer(
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTextureId)
         GLES30.glUniform1i(camTextureLoc, 0)
 
-        // Identity MVP for fullscreen quad; apply scale + alignment in model
-        val scale = settings.imageScale
+        // Aspect-correct center-crop (cover) so the camera is not stretched.
+        // After SurfaceTexture transform, the visible content aspect matches
+        // the sensor buffer aspect in display space.
+        val buf = cameraBufferSize
+        val bufferAspect = if (buf != null && buf.height > 0) {
+            // Buffer is in sensor orientation; after ST transform the displayed
+            // aspect for a landscape target is typically width/height of buffer
+            // when rotation is 0/180, or height/width when 90/270. Cover using
+            // max dimension ratio vs eye viewport is stable for VR passthrough.
+            buf.width.toFloat() / buf.height.toFloat()
+        } else {
+            16f / 9f
+        }
+
+        // Prefer treating the transformed image as matching bufferAspect in
+        // landscape VR. If buffer is 4:3 (1280x960) and eye is ~1.0, crop sides.
+        var scaleX = 1f
+        var scaleY = 1f
+        if (bufferAspect > eyeAspect) {
+            // Image wider than viewport → scale X up (crop left/right)
+            scaleX = bufferAspect / eyeAspect
+        } else {
+            // Image taller than viewport → scale Y up (crop top/bottom)
+            scaleY = eyeAspect / bufferAspect
+        }
+
+        val userScale = settings.imageScale
+        scaleX *= userScale
+        scaleY *= userScale
+
         val hOff = when (eye) {
             EyeCamera.Eye.LEFT -> -settings.horizontalAlign + settings.ipdOffset
             EyeCamera.Eye.RIGHT -> settings.horizontalAlign - settings.ipdOffset
@@ -205,15 +230,13 @@ class StereoRenderer(
 
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, hOff, vOff, 0f)
-        Matrix.scaleM(modelMatrix, 0, scale, scale, 1f)
-        // Flip Y if needed for camera orientation — SurfaceTexture transform handles most cases
+        Matrix.scaleM(modelMatrix, 0, scaleX, scaleY, 1f)
+
         GLES30.glUniformMatrix4fv(camMvpLoc, 1, false, modelMatrix, 0)
         GLES30.glUniformMatrix4fv(camTexMatrixLoc, 1, false, texTransform, 0)
 
-        // Position
         GLES30.glEnableVertexAttribArray(0)
         GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, quadBuffer)
-        // TexCoord
         GLES30.glEnableVertexAttribArray(1)
         GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 0, quadTexBuffer)
 
@@ -238,7 +261,6 @@ class StereoRenderer(
         val view = EyeCamera.viewMatrix(headRot, eyeOff, settings.verticalAlign * 0.5f)
         val model = EyeCamera.cubeModelMatrix(settings.virtualDistance)
 
-        // MVP = P * V * M
         Matrix.multiplyMM(mvpMatrix, 0, view, 0, model, 0)
         val temp = FloatArray(16)
         Matrix.multiplyMM(temp, 0, proj, 0, mvpMatrix, 0)
@@ -264,7 +286,7 @@ class StereoRenderer(
     }
 
     private fun buildGeometry() {
-        // Fullscreen quad (NDC)
+        // Fullscreen NDC quad (triangle strip)
         val quad = floatArrayOf(
             -1f, -1f,
              1f, -1f,
@@ -275,48 +297,36 @@ class StereoRenderer(
             .order(ByteOrder.nativeOrder()).asFloatBuffer().put(quad)
         quadBuffer.position(0)
 
+        // Base UVs in [0,1]. SurfaceTexture transform matrix maps these to the
+        // correctly oriented / cropped sampling coordinates. Do not pre-rotate.
         val tex = floatArrayOf(
-            0f, 1f,
-            1f, 1f,
             0f, 0f,
-            1f, 0f
+            1f, 0f,
+            0f, 1f,
+            1f, 1f
         )
         quadTexBuffer = ByteBuffer.allocateDirect(tex.size * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer().put(tex)
         quadTexBuffer.position(0)
 
-        // Cube vertices (unit cube centered at origin)
         val verts = floatArrayOf(
-            // Front
             -1f, -1f, 1f,  1f, -1f, 1f,  1f, 1f, 1f,  -1f, 1f, 1f,
-            // Back
             -1f, -1f, -1f,  -1f, 1f, -1f,  1f, 1f, -1f,  1f, -1f, -1f,
-            // Top
             -1f, 1f, -1f,  -1f, 1f, 1f,  1f, 1f, 1f,  1f, 1f, -1f,
-            // Bottom
             -1f, -1f, -1f,  1f, -1f, -1f,  1f, -1f, 1f,  -1f, -1f, 1f,
-            // Right
             1f, -1f, -1f,  1f, 1f, -1f,  1f, 1f, 1f,  1f, -1f, 1f,
-            // Left
             -1f, -1f, -1f,  -1f, -1f, 1f,  -1f, 1f, 1f,  -1f, 1f, -1f
         )
         cubeVertexBuffer = ByteBuffer.allocateDirect(verts.size * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer().put(verts)
         cubeVertexBuffer.position(0)
 
-        // Per-face colors (RGBA)
         val colors = floatArrayOf(
-            // Front - blue
             0.4f, 0.7f, 1f, 1f, 0.4f, 0.7f, 1f, 1f, 0.4f, 0.7f, 1f, 1f, 0.4f, 0.7f, 1f, 1f,
-            // Back - dim blue
             0.2f, 0.4f, 0.7f, 1f, 0.2f, 0.4f, 0.7f, 1f, 0.2f, 0.4f, 0.7f, 1f, 0.2f, 0.4f, 0.7f, 1f,
-            // Top - silver
             0.9f, 0.9f, 0.95f, 1f, 0.9f, 0.9f, 0.95f, 1f, 0.9f, 0.9f, 0.95f, 1f, 0.9f, 0.9f, 0.95f, 1f,
-            // Bottom - graphite
             0.3f, 0.3f, 0.35f, 1f, 0.3f, 0.3f, 0.35f, 1f, 0.3f, 0.3f, 0.35f, 1f, 0.3f, 0.3f, 0.35f, 1f,
-            // Right - accent
             0.4f, 0.85f, 1f, 1f, 0.4f, 0.85f, 1f, 1f, 0.4f, 0.85f, 1f, 1f, 0.4f, 0.85f, 1f, 1f,
-            // Left - muted
             0.5f, 0.55f, 0.7f, 1f, 0.5f, 0.55f, 0.7f, 1f, 0.5f, 0.55f, 0.7f, 1f, 0.5f, 0.55f, 0.7f, 1f
         )
         cubeColorBuffer = ByteBuffer.allocateDirect(colors.size * 4)

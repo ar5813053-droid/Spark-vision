@@ -1,7 +1,9 @@
 package com.feathertech.sparkvision.ui.spatial
 
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.os.Bundle
+import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -83,16 +85,14 @@ class SpatialActivity : ComponentActivity() {
             ).apply { topMargin = 120 }
         )
 
-        // Long-press status to exit
         statusOverlay.setOnLongClickListener {
             finish()
             true
         }
-        // Double-tap area: simple exit via back is enough; add a small exit hint
         statusOverlay.setOnClickListener {
-            // Recenter on single tap
             sensorController.recenter()
-            statusOverlay.text = statusOverlay.text.toString().replace(Regex("\\| Recentered.*"), "") + " | Recentered"
+            statusOverlay.text =
+                statusOverlay.text.toString().replace(Regex("\\| Recentered.*"), "") + " | Recentered"
         }
 
         setContentView(root)
@@ -107,9 +107,7 @@ class SpatialActivity : ComponentActivity() {
             onSurfaceTextureReady = { st ->
                 surfaceTextureReady = st
                 runOnUiThread {
-                    cameraController.start(this, st) { state ->
-                        runOnUiThread { updateCameraStatus(state) }
-                    }
+                    startCameraWithDisplayRotation(st)
                 }
             },
             onFpsUpdate = { fps ->
@@ -117,8 +115,11 @@ class SpatialActivity : ComponentActivity() {
                     val camState = cameraController.state.name
                     val res = cameraController.activeResolution
                     val resStr = res?.let { "${it.width}x${it.height}" } ?: "—"
+                    val rot = cameraController.targetRotation
                     statusOverlay.text =
-                        "FPS ${"%.0f".format(fps)} | Cam $camState $resStr | Tap=recenter · Long-press=exit"
+                        "FPS ${"%.0f".format(fps)} | Cam $camState $resStr | rot=$rot | Tap=recenter · Long-press=exit"
+                    // Keep renderer buffer size in sync for aspect math
+                    glView.setCameraBufferSize(res)
                 }
             },
             onGlInfo = { info ->
@@ -128,10 +129,29 @@ class SpatialActivity : ComponentActivity() {
             }
         )
 
-        // Stream calibration into renderer
         lifecycleScope.launch {
             app.calibrationRepository.settingsFlow.collectLatest { settings ->
                 glView.updateCalibration(settings)
+            }
+        }
+    }
+
+    /** Current window display rotation (Surface.ROTATION_*). */
+    private fun currentDisplayRotation(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.rotation
+        }
+    }
+
+    private fun startCameraWithDisplayRotation(st: SurfaceTexture) {
+        val rotation = currentDisplayRotation()
+        cameraController.start(this, st, rotation) { state ->
+            runOnUiThread {
+                updateCameraStatus(state)
+                glView.setCameraBufferSize(cameraController.activeResolution)
             }
         }
     }
@@ -140,17 +160,23 @@ class SpatialActivity : ComponentActivity() {
         when (state) {
             CameraController.State.ERROR -> {
                 errorOverlay.visibility = View.VISIBLE
-                errorOverlay.text = "Camera error: ${cameraController.lastError}\nTap status to retry or long-press to exit."
+                errorOverlay.text =
+                    "Camera error: ${cameraController.lastError}\nTap status to retry or long-press to exit."
                 errorOverlay.setOnClickListener {
                     surfaceTextureReady?.let { st ->
-                        cameraController.restart(this, st) { s ->
-                            runOnUiThread { updateCameraStatus(s) }
+                        val rotation = currentDisplayRotation()
+                        cameraController.restart(this, st, rotation) { s ->
+                            runOnUiThread {
+                                updateCameraStatus(s)
+                                glView.setCameraBufferSize(cameraController.activeResolution)
+                            }
                         }
                     }
                 }
             }
             CameraController.State.RUNNING -> {
                 errorOverlay.visibility = View.GONE
+                glView.setCameraBufferSize(cameraController.activeResolution)
             }
             else -> { /* STARTING / IDLE / STOPPED */ }
         }
@@ -160,11 +186,12 @@ class SpatialActivity : ComponentActivity() {
         super.onResume()
         glView.onResume()
         sensorController.start()
+        // Keep target rotation current (reverse landscape etc.)
+        val rotation = currentDisplayRotation()
+        cameraController.updateTargetRotation(rotation)
         surfaceTextureReady?.let { st ->
             if (cameraController.state != CameraController.State.RUNNING) {
-                cameraController.start(this, st) { state ->
-                    runOnUiThread { updateCameraStatus(state) }
-                }
+                startCameraWithDisplayRotation(st)
             }
         }
     }

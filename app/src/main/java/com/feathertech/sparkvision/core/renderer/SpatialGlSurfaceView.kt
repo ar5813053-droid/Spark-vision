@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.SurfaceTexture
 import android.opengl.GLSurfaceView
 import android.util.AttributeSet
+import android.util.Size
 import com.feathertech.sparkvision.common.model.CalibrationSettings
 import com.feathertech.sparkvision.core.sensors.OrientationTracker
 
@@ -24,7 +25,6 @@ class SpatialGlSurfaceView @JvmOverloads constructor(
         onGlInfo: (String) -> Unit = {}
     ) {
         setEGLContextClientVersion(3)
-        // Preserve context on pause so camera SurfaceTexture stays valid when possible
         preserveEGLContextOnPause = true
 
         val renderer = StereoRenderer(
@@ -41,6 +41,10 @@ class SpatialGlSurfaceView @JvmOverloads constructor(
 
     fun updateCalibration(settings: CalibrationSettings) {
         stereoRenderer?.calibration = settings
+    }
+
+    fun setCameraBufferSize(size: Size?) {
+        stereoRenderer?.cameraBufferSize = size
     }
 
     fun releaseRenderer() {
