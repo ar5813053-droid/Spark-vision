@@ -23,7 +23,6 @@ class SpatialGlSurfaceView @JvmOverloads constructor(
     ) {
         setEGLContextClientVersion(3)
         preserveEGLContextOnPause = true
-
         val renderer = StereoRenderer(
             context = context,
             orientationTracker = orientationTracker,
@@ -48,10 +47,16 @@ class SpatialGlSurfaceView @JvmOverloads constructor(
         stereoRenderer?.transformRotationDegrees = degrees
     }
 
+    fun setDisplayRotation(rotation: Int) {
+        stereoRenderer?.displayRotation = rotation
+    }
+
+    fun setSensorOrientation(degrees: Int) {
+        stereoRenderer?.sensorOrientation = degrees
+    }
+
     fun releaseRenderer() {
-        queueEvent {
-            stereoRenderer?.release()
-        }
+        queueEvent { stereoRenderer?.release() }
         stereoRenderer = null
     }
 

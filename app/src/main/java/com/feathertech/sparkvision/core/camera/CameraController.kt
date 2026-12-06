@@ -81,7 +81,7 @@ class CameraController(
             bufferHeight = res?.height ?: 0,
             displayRotation = targetRotation,
             displayDegrees = CameraOrientation.displayRotationToDegrees(targetRotation),
-            targetRotation = targetRotation,
+            targetRotation = Surface.ROTATION_0, // Preview use-case target
             sensorOrientation = sensorOrientation,
             transformationRotationDegrees = info?.rotationDegrees ?: 0,
             cropRect = info?.cropRect,
@@ -139,9 +139,12 @@ class CameraController(
                 )
                 .build()
 
+            // Keep CameraX buffer orientation stable (natural / ROTATION_0).
+            // Display orientation is applied once in the GL texture matrix so we
+            // match a normal camera preview without double-rotation.
             preview = Preview.Builder()
                 .setResolutionSelector(resolutionSelector)
-                .setTargetRotation(displayRotation)
+                .setTargetRotation(Surface.ROTATION_0)
                 .build()
                 .also { p ->
                     p.setSurfaceProvider { request ->
@@ -196,11 +199,16 @@ class CameraController(
         }
     }
 
+    /**
+     * Record the current window display rotation for GL orientation.
+     * Preview stays at ROTATION_0; orientation is applied in the renderer.
+     */
     fun updateTargetRotation(rotation: Int) {
         if (rotation == targetRotation) return
         targetRotation = rotation
-        preview?.targetRotation = rotation
-        Log.i(TAG, "Updated preview targetRotation=$rotation")
+        // Do not change Preview.targetRotation — stays ROTATION_0 to avoid
+        // double-orientation with the GL texture matrix.
+        Log.i(TAG, "Display rotation for GL: $rotation (Preview remains ROTATION_0)")
     }
 
     fun stop() {

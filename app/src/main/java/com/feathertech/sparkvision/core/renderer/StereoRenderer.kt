@@ -50,6 +50,19 @@ class StereoRenderer(
     @Volatile
     var transformRotationDegrees: Int = 0
 
+    /** Window display rotation (Surface.ROTATION_*). */
+    @Volatile
+    var displayRotation: Int = 0
+
+    /** CameraInfo.sensorRotationDegrees. */
+    @Volatile
+    var sensorOrientation: Int = 90
+
+    /** Software orientation degrees applied on top of ST matrix (debug). */
+    @Volatile
+    var appliedOrientationDegrees: Int = 0
+        private set
+
     private var surfaceWidth = 1
     private var surfaceHeight = 1
 
@@ -151,9 +164,15 @@ class StereoRenderer(
     override fun onDrawFrame(gl: GL10?) {
         if (frameAvailable.compareAndSet(true, false)) {
             surfaceTexture?.updateTexImage()
-            // Single source of camera orientation: SurfaceTexture transform matrix
-            // produced by CameraX for the configured targetRotation.
-            surfaceTexture?.getTransformMatrix(texTransform)
+            val st = FloatArray(16)
+            surfaceTexture?.getTransformMatrix(st)
+
+            // Preview use-case is locked to ROTATION_0. Orient for the current
+            // display like a normal camera: rotate by -displayDegrees so
+            // portrait stays upright and landscape is corrected by ±90°.
+            val orient = -CameraOrientation.displayRotationToDegrees(displayRotation)
+            appliedOrientationDegrees = orient
+            CameraOrientation.composeTextureMatrix(st, orient, texTransform)
         }
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
@@ -205,7 +224,7 @@ class StereoRenderer(
             CameraOrientation.uprightAspectRatio(
                 buf.width,
                 buf.height,
-                transformRotationDegrees
+                appliedOrientationDegrees
             )
         } else {
             16f / 9f

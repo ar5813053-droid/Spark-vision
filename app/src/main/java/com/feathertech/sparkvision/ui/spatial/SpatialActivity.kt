@@ -167,9 +167,9 @@ class SpatialActivity : ComponentActivity() {
                 android.util.Size(dbg.bufferWidth, dbg.bufferHeight)
             } else null
         )
-        // Pass CameraX TransformationInfo.rotationDegrees only (usually 0 when
-        // targetRotation is correct). Renderer does not invent extra rotation.
         glView.setTransformRotationDegrees(dbg.transformationRotationDegrees)
+        glView.setDisplayRotation(currentDisplayRotation())
+        glView.setSensorOrientation(dbg.sensorOrientation)
     }
 
     private fun updateDebugOverlay(fps: Float) {
@@ -185,9 +185,11 @@ class SpatialActivity : ComponentActivity() {
             append("FPS ${"%.0f".format(fps)} | ${d.state}")
             append(" | $orientLabel")
             append(" | buf ${d.bufferWidth}x${d.bufferHeight}")
+            append(" | sensor ${d.sensorOrientation}°")
             append(" | disp ${d.displayRotation}(${d.displayDegrees}°)")
-            append(" | target ${d.targetRotation}")
+            append(" | previewTarget ${d.targetRotation}")
             append(" | xf ${d.transformationRotationDegrees}°")
+            append(" | glOrient ${-d.displayDegrees}°")
             append(" | crop $crop")
             append("\nTap=recenter · Long-press=exit")
         }
