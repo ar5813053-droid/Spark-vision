@@ -10,6 +10,9 @@ import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.UnavailableException
+import com.feathertech.sparkvision.core.pose.ArCorePoseProvider
+import com.feathertech.sparkvision.core.pose.PoseData
+import com.feathertech.sparkvision.core.pose.PoseTracker
 
 /**
  * Phase 2.0: ARCore session lifecycle and per-frame update.
@@ -50,6 +53,9 @@ class ArCoreSessionController(
 
     private var session: Session? = null
     private var installRequested = false
+
+    /** Latest pose from the same Frame used for camera texture (GL thread write). */
+    val poseTracker = PoseTracker()
 
     /** 4x4 texture transform for display-aligned UVs (column-major). */
     private val displayGeometryMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
@@ -160,6 +166,7 @@ class ArCoreSessionController(
         session = null
         state = State.IDLE
         trackingState = null
+        poseTracker.clear()
     }
 
     /**
@@ -174,6 +181,8 @@ class ArCoreSessionController(
             val frame = s.update()
             lastFrameTimestampNs = frame.timestamp
             trackingState = frame.camera.trackingState
+            // Pose from the same Frame as the camera texture (no second session).
+            poseTracker.publish(ArCorePoseProvider.fromFrame(frame))
             // Build a simple UV transform: ARCore default OES content is display-oriented
             // when using setDisplayGeometry. Keep identity; renderer can refine later.
             // Display geometry: use activity resources; rotation from default display
@@ -188,6 +197,10 @@ class ArCoreSessionController(
         } catch (e: CameraNotAvailableException) {
             lastError = "Camera not available during update"
             state = State.ERROR
+            poseTracker.publish(PoseData.invalid(
+                com.feathertech.sparkvision.core.pose.TrackingStateLabel.UNAVAILABLE,
+                lastError
+            ))
             Log.e(TAG, "update camera missing", e)
             null
         } catch (e: Exception) {
@@ -202,6 +215,8 @@ class ArCoreSessionController(
     }
 
     fun isRunning(): Boolean = state == State.RUNNING
+
+    fun latestPose(): PoseData = poseTracker.latest()
 
     fun sessionOrNull(): Session? = session
 }

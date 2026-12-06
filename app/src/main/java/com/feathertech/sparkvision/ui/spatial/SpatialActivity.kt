@@ -247,14 +247,21 @@ class SpatialActivity : ComponentActivity() {
             }
             CameraPipelineMode.ARCORE -> {
                 val c = arCoreController
+                val pose = c?.latestPose()
                 statusOverlay.text = buildString {
-                    append("FPS ${"%.0f".format(fps)} | ARCORE")
-                    append(" | ${c?.state}")
-                    append(" | track=${c?.trackingState}")
+                    append("FPS ${"%.0f".format(fps)} | ARCORE | ${c?.state}")
+                    append(" | track=${pose?.trackingState ?: c?.trackingState}")
+                    append(" | valid=${pose?.isValid}")
                     append(" | tex=$arCoreTextureId")
-                    append(" | ${glView.getArCoreStatus()}")
+                    if (pose != null) {
+                        append("\n${pose.positionString()}")
+                        append("\n${pose.quaternionString()}")
+                        append("\n${pose.eulerString()}")
+                        append(" | ts=${pose.timestampNs}")
+                        if (pose.failureReason != null) append(" | fail=${pose.failureReason}")
+                    }
                     if (c?.lastError != null) append("\nerr=${c.lastError}")
-                    append("\nTap=recenter · Long-press=exit · mono pose both eyes")
+                    append("\nTap=recenter · Long-press=exit · pose only (no anchors)")
                 }
             }
         }
