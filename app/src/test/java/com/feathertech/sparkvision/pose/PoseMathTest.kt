@@ -57,21 +57,41 @@ class PoseMathTest {
     }
 
     @Test
-    fun positive90Y_pitch() {
-        val q = qAxis('Y', 90f)
+    fun positive45Y_pitch() {
+        // Pure pitch away from singularity (pitch ±90° is gimbal lock for this convention)
+        val q = qAxis('Y', 45f)
         val e = PoseMath.quaternionToEulerDegrees(q[0], q[1], q[2], q[3])
         assertEquals(0f, e.rollDeg, tol)
-        assertEquals(90f, e.pitchDeg, tol)
+        assertEquals(45f, e.pitchDeg, tol)
         assertEquals(0f, e.yawDeg, tol)
     }
 
     @Test
-    fun negative90Y_pitch() {
-        val q = qAxis('Y', -90f)
+    fun negative45Y_pitch() {
+        val q = qAxis('Y', -45f)
         val e = PoseMath.quaternionToEulerDegrees(q[0], q[1], q[2], q[3])
         assertEquals(0f, e.rollDeg, tol)
-        assertEquals(-90f, e.pitchDeg, tol)
+        assertEquals(-45f, e.pitchDeg, tol)
         assertEquals(0f, e.yawDeg, tol)
+    }
+
+    @Test
+    fun positive90Y_pitchSingularity() {
+        // At ±90° pitch, roll/yaw are not unique; only pitch must match and stay finite
+        val q = qAxis('Y', 90f)
+        val e = PoseMath.quaternionToEulerDegrees(q[0], q[1], q[2], q[3])
+        assertEquals(90f, e.pitchDeg, tol)
+        assertTrue(e.rollDeg.isFinite())
+        assertTrue(e.yawDeg.isFinite())
+    }
+
+    @Test
+    fun negative90Y_pitchSingularity() {
+        val q = qAxis('Y', -90f)
+        val e = PoseMath.quaternionToEulerDegrees(q[0], q[1], q[2], q[3])
+        assertEquals(-90f, e.pitchDeg, tol)
+        assertTrue(e.rollDeg.isFinite())
+        assertTrue(e.yawDeg.isFinite())
     }
 
     @Test
