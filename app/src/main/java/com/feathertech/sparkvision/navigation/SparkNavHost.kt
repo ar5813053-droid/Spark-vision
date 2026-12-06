@@ -1,6 +1,5 @@
 package com.feathertech.sparkvision.navigation
 
-import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.compose.NavHost
@@ -23,16 +22,17 @@ fun SparkNavHost() {
     NavHost(navController = navController, startDestination = Routes.DASHBOARD) {
         composable(Routes.DASHBOARD) {
             DashboardScreen(
-                onStartImmersive = {
-                    context.startActivity(Intent(context, SpatialActivity::class.java))
+                onStartImmersiveCamerax = {
+                    context.startActivity(SpatialActivity.intentCamerax(context))
+                },
+                onStartImmersiveArCore = {
+                    context.startActivity(SpatialActivity.intentArCore(context))
                 },
                 onCalibration = { navController.navigate(Routes.CALIBRATION) }
             )
         }
         composable(Routes.CALIBRATION) {
-            CalibrationScreen(
-                onBack = { navController.popBackStack() }
-            )
+            CalibrationScreen(onBack = { navController.popBackStack() })
         }
     }
 }

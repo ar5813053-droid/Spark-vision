@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Camera permission required for rear-camera passthrough -->
     <uses-permission android:name="android.permission.CAMERA" />
 
-    <!-- Sensors for gyroscope / accelerometer orientation -->
     <uses-feature android:name="android.hardware.camera" android:required="true" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="true" />
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <!-- ARCore optional so Phase 1 CameraX path still installs on non-AR devices -->
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
 
     <application
         android:name=".SparkVisionApp"
@@ -20,6 +20,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.SparkVision"
         android:hardwareAccelerated="true">
+
+        <!-- ARCore required for Phase 2.0 path; app still runs without it via CameraX -->
+        <meta-data
+            android:name="com.google.ar.core"
+            android:value="optional" />
 
         <activity
             android:name=".MainActivity"
@@ -33,7 +38,6 @@
             </intent-filter>
         </activity>
 
-        <!-- Immersive spatial activity — forced landscape -->
         <activity
             android:name=".ui.spatial.SpatialActivity"
             android:exported="false"

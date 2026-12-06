@@ -50,7 +50,8 @@ import com.feathertech.sparkvision.ui.theme.SparkSuccess
 
 @Composable
 fun DashboardScreen(
-    onStartImmersive: () -> Unit,
+    onStartImmersiveCamerax: () -> Unit,
+    onStartImmersiveArCore: () -> Unit,
     onCalibration: () -> Unit
 ) {
     val context = LocalContext.current
@@ -148,13 +149,23 @@ fun DashboardScreen(
             }
         } else {
             Button(
-                onClick = onStartImmersive,
+                onClick = onStartImmersiveCamerax,
                 colors = ButtonDefaults.buttonColors(containerColor = SparkBlue),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Default.ViewInAr, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.size(8.dp))
-                Text("Start Immersive View")
+                Text("Phase 1 · CameraX Immersive")
+            }
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = onStartImmersiveArCore,
+                colors = ButtonDefaults.buttonColors(containerColor = SparkAccent),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.ViewInAr, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Phase 2.0 · ARCore PoC")
             }
         }
 
@@ -173,13 +184,13 @@ fun DashboardScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Info, contentDescription = null, tint = SparkBlue, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(8.dp))
-                    Text("About Phase 1", style = MaterialTheme.typography.titleLarge, color = SparkSilver)
+                    Text("About", style = MaterialTheme.typography.titleLarge, color = SparkSilver)
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Rear-camera passthrough rendered side-by-side for VR Box viewing. " +
-                        "A virtual test cube responds to head rotation. " +
-                        "True 6DoF, hand tracking, and spatial windows arrive in later phases.",
+                    text = "Phase 1 (CameraX): verified stereo passthrough. " +
+                        "Phase 2.0 (ARCore): camera owned by ARCore; same side-by-side layout. " +
+                        "No world anchors or 6DoF cube yet. Requires Google Play Services for AR.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SparkSilver.copy(alpha = 0.75f)
                 )

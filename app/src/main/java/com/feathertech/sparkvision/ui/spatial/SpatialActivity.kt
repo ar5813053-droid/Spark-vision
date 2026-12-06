@@ -1,5 +1,7 @@
 package com.feathertech.sparkvision.ui.spatial
 
+import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.os.Build
@@ -15,6 +17,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.feathertech.sparkvision.SparkVisionApp
+import com.feathertech.sparkvision.core.arcore.ArCoreSessionController
+import com.feathertech.sparkvision.core.arcore.CameraPipelineMode
 import com.feathertech.sparkvision.core.camera.CameraController
 import com.feathertech.sparkvision.core.camera.CameraOrientation
 import com.feathertech.sparkvision.core.renderer.SpatialGlSurfaceView
@@ -25,13 +29,27 @@ import kotlinx.coroutines.launch
 /**
  * Immersive stereo activity.
  *
- * Orientation follows the device (fullSensor). CameraX Preview.targetRotation
- * is kept in sync with the window display rotation so the camera behaves like
- * a normal system camera preview. Stereo is only a side-by-side split of that
- * upright feed — no extra GL rotation.
+ * Extra [EXTRA_PIPELINE_MODE]:
+ * - [CameraPipelineMode.CAMERAX] Phase 1 fallback (default)
+ * - [CameraPipelineMode.ARCORE] Phase 2.0 PoC — ARCore owns the camera
+ *
+ * Never starts CameraX and ARCore together.
  */
 class SpatialActivity : ComponentActivity() {
 
+    companion object {
+        const val EXTRA_PIPELINE_MODE = "pipeline_mode"
+
+        fun intentCamerax(context: Context): Intent =
+            Intent(context, SpatialActivity::class.java)
+                .putExtra(EXTRA_PIPELINE_MODE, CameraPipelineMode.CAMERAX.name)
+
+        fun intentArCore(context: Context): Intent =
+            Intent(context, SpatialActivity::class.java)
+                .putExtra(EXTRA_PIPELINE_MODE, CameraPipelineMode.ARCORE.name)
+    }
+
+    private lateinit var pipelineMode: CameraPipelineMode
     private lateinit var glView: SpatialGlSurfaceView
     private lateinit var cameraController: CameraController
     private lateinit var sensorController: SensorController
@@ -39,9 +57,19 @@ class SpatialActivity : ComponentActivity() {
     private lateinit var errorOverlay: TextView
 
     private var surfaceTextureReady: SurfaceTexture? = null
+    private var arCoreController: ArCoreSessionController? = null
+    private var arCoreTextureId: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        pipelineMode = try {
+            CameraPipelineMode.valueOf(
+                intent.getStringExtra(EXTRA_PIPELINE_MODE) ?: CameraPipelineMode.CAMERAX.name
+            )
+        } catch (_: Exception) {
+            CameraPipelineMode.CAMERAX
+        }
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -52,7 +80,6 @@ class SpatialActivity : ComponentActivity() {
         }
 
         val root = FrameLayout(this)
-
         glView = SpatialGlSurfaceView(this)
         root.addView(
             glView,
@@ -66,7 +93,7 @@ class SpatialActivity : ComponentActivity() {
             setTextColor(0xAAE8E8ED.toInt())
             textSize = 10f
             setPadding(16, 16, 16, 16)
-            text = "Starting…"
+            text = "Starting ($pipelineMode)…"
         }
         root.addView(
             statusOverlay,
@@ -105,18 +132,51 @@ class SpatialActivity : ComponentActivity() {
         sensorController = SensorController(this)
         val app = application as SparkVisionApp
 
+        if (pipelineMode == CameraPipelineMode.ARCORE) {
+            arCoreController = ArCoreSessionController(this)
+            val check = arCoreController!!.ensureInstallAndAvailability()
+            when (check) {
+                ArCoreSessionController.State.NEEDS_INSTALL -> {
+                    statusOverlay.text = "Installing Google Play Services for AR…"
+                    // onResume will re-check after install returns
+                }
+                ArCoreSessionController.State.ERROR -> {
+                    showFatal(
+                        "ARCore unavailable: ${arCoreController!!.lastError}\n" +
+                            "Long-press to exit. Use Phase 1 CameraX entry instead."
+                    )
+                }
+                else -> {
+                    if (!arCoreController!!.createSession()) {
+                        showFatal("ARCore session create failed: ${arCoreController!!.lastError}")
+                    }
+                }
+            }
+        }
+
         glView.initRenderer(
             orientationTracker = sensorController.orientationTracker,
+            pipelineMode = pipelineMode,
             onSurfaceTextureReady = { st ->
+                if (pipelineMode != CameraPipelineMode.CAMERAX) return@initRenderer
                 surfaceTextureReady = st
-                runOnUiThread { startCameraWithDisplayRotation(st) }
+                runOnUiThread { startCameraX(st) }
             },
-            onFpsUpdate = { fps ->
-                runOnUiThread { updateDebugOverlay(fps) }
+            onArCoreTextureReady = { texId ->
+                if (pipelineMode != CameraPipelineMode.ARCORE) return@initRenderer
+                arCoreTextureId = texId
+                runOnUiThread {
+                    glView.setArCoreController(arCoreController)
+                    // Session already created; resume when activity resumes
+                    if (arCoreController?.state == ArCoreSessionController.State.READY ||
+                        arCoreController?.state == ArCoreSessionController.State.PAUSED
+                    ) {
+                        arCoreController?.resume()
+                    }
+                }
             },
-            onGlInfo = { info ->
-                runOnUiThread { statusOverlay.text = "GL: $info" }
-            }
+            onFpsUpdate = { fps -> runOnUiThread { updateDebugOverlay(fps) } },
+            onGlInfo = { info -> runOnUiThread { statusOverlay.text = "GL: $info" } }
         )
 
         lifecycleScope.launch {
@@ -126,7 +186,12 @@ class SpatialActivity : ComponentActivity() {
         }
     }
 
-    /** Window display rotation — same source a normal PreviewView would use. */
+    private fun showFatal(msg: String) {
+        errorOverlay.visibility = View.VISIBLE
+        errorOverlay.text = msg
+        errorOverlay.setOnClickListener { finish() }
+    }
+
     private fun currentDisplayRotation(): Int {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             display?.rotation ?: Surface.ROTATION_0
@@ -136,31 +201,27 @@ class SpatialActivity : ComponentActivity() {
         }
     }
 
-    private fun startCameraWithDisplayRotation(st: SurfaceTexture) {
+    private fun startCameraX(st: SurfaceTexture) {
+        // Only CameraX path — never alongside ARCore
+        if (pipelineMode != CameraPipelineMode.CAMERAX) return
         val rotation = currentDisplayRotation()
         cameraController.start(this, st, rotation) { state ->
             runOnUiThread {
-                updateCameraStatus(state)
-                syncRendererFromCamera()
+                updateCameraXStatus(state)
+                syncRendererFromCameraX()
             }
         }
     }
 
-    /**
-     * Keep CameraX targetRotation aligned with the display when the user
-     * rotates the phone (portrait ↔ landscape). This is the normal CameraX
-     * preview path — no custom sensor math.
-     */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val rotation = currentDisplayRotation()
-        cameraController.updateTargetRotation(rotation)
-        syncRendererFromCamera()
-        statusOverlay.text = "Orientation change → targetRotation=$rotation " +
-            "(${CameraOrientation.displayRotationToDegrees(rotation)}°)"
+        if (pipelineMode == CameraPipelineMode.CAMERAX) {
+            cameraController.updateTargetRotation(currentDisplayRotation())
+            syncRendererFromCameraX()
+        }
     }
 
-    private fun syncRendererFromCamera() {
+    private fun syncRendererFromCameraX() {
         val dbg = cameraController.debugInfo()
         glView.setCameraBufferSize(
             if (dbg.bufferWidth > 0 && dbg.bufferHeight > 0) {
@@ -173,41 +234,44 @@ class SpatialActivity : ComponentActivity() {
     }
 
     private fun updateDebugOverlay(fps: Float) {
-        val d = cameraController.debugInfo()
-        val crop = d.cropRect?.let { "${it.width()}x${it.height()}" } ?: "—"
-        val orient = resources.configuration.orientation
-        val orientLabel = when (orient) {
-            Configuration.ORIENTATION_PORTRAIT -> "portrait"
-            Configuration.ORIENTATION_LANDSCAPE -> "landscape"
-            else -> "other"
+        when (pipelineMode) {
+            CameraPipelineMode.CAMERAX -> {
+                val d = cameraController.debugInfo()
+                statusOverlay.text = buildString {
+                    append("FPS ${"%.0f".format(fps)} | CAMERAX | ${d.state}")
+                    append(" | buf ${d.bufferWidth}x${d.bufferHeight}")
+                    append(" | disp ${d.displayDegrees}°")
+                    append("\nTap=recenter · Long-press=exit")
+                }
+                syncRendererFromCameraX()
+            }
+            CameraPipelineMode.ARCORE -> {
+                val c = arCoreController
+                statusOverlay.text = buildString {
+                    append("FPS ${"%.0f".format(fps)} | ARCORE")
+                    append(" | ${c?.state}")
+                    append(" | track=${c?.trackingState}")
+                    append(" | tex=$arCoreTextureId")
+                    append(" | ${glView.getArCoreStatus()}")
+                    if (c?.lastError != null) append("\nerr=${c.lastError}")
+                    append("\nTap=recenter · Long-press=exit · mono pose both eyes")
+                }
+            }
         }
-        statusOverlay.text = buildString {
-            append("FPS ${"%.0f".format(fps)} | ${d.state}")
-            append(" | $orientLabel")
-            append(" | buf ${d.bufferWidth}x${d.bufferHeight}")
-            append(" | sensor ${d.sensorOrientation}°")
-            append(" | disp ${d.displayRotation}(${d.displayDegrees}°)")
-            append(" | previewTarget ${d.targetRotation}")
-            append(" | xf ${d.transformationRotationDegrees}°")
-            append(" | glOrient ${-d.displayDegrees}°")
-            append(" | crop $crop")
-            append("\nTap=recenter · Long-press=exit")
-        }
-        syncRendererFromCamera()
     }
 
-    private fun updateCameraStatus(state: CameraController.State) {
+    private fun updateCameraXStatus(state: CameraController.State) {
         when (state) {
             CameraController.State.ERROR -> {
                 errorOverlay.visibility = View.VISIBLE
                 errorOverlay.text =
-                    "Camera error: ${cameraController.lastError}\nTap status to retry or long-press to exit."
+                    "Camera error: ${cameraController.lastError}\nTap to retry · Long-press exit"
                 errorOverlay.setOnClickListener {
                     surfaceTextureReady?.let { st ->
                         cameraController.restart(this, st, currentDisplayRotation()) { s ->
                             runOnUiThread {
-                                updateCameraStatus(s)
-                                syncRendererFromCamera()
+                                updateCameraXStatus(s)
+                                syncRendererFromCameraX()
                             }
                         }
                     }
@@ -215,7 +279,7 @@ class SpatialActivity : ComponentActivity() {
             }
             CameraController.State.RUNNING -> {
                 errorOverlay.visibility = View.GONE
-                syncRendererFromCamera()
+                syncRendererFromCameraX()
             }
             else -> {}
         }
@@ -225,23 +289,56 @@ class SpatialActivity : ComponentActivity() {
         super.onResume()
         glView.onResume()
         sensorController.start()
-        cameraController.updateTargetRotation(currentDisplayRotation())
-        surfaceTextureReady?.let { st ->
-            if (cameraController.state != CameraController.State.RUNNING) {
-                startCameraWithDisplayRotation(st)
+
+        when (pipelineMode) {
+            CameraPipelineMode.CAMERAX -> {
+                cameraController.updateTargetRotation(currentDisplayRotation())
+                surfaceTextureReady?.let { st ->
+                    if (cameraController.state != CameraController.State.RUNNING) {
+                        startCameraX(st)
+                    }
+                }
+            }
+            CameraPipelineMode.ARCORE -> {
+                val c = arCoreController ?: return
+                when (c.state) {
+                    ArCoreSessionController.State.NEEDS_INSTALL,
+                    ArCoreSessionController.State.CHECKING,
+                    ArCoreSessionController.State.IDLE -> {
+                        val s = c.ensureInstallAndAvailability()
+                        if (s == ArCoreSessionController.State.READY) {
+                            if (c.createSession()) c.resume()
+                            else showFatal("ARCore session failed: ${c.lastError}")
+                        } else if (s == ArCoreSessionController.State.ERROR) {
+                            showFatal("ARCore unavailable: ${c.lastError}")
+                        }
+                    }
+                    ArCoreSessionController.State.READY,
+                    ArCoreSessionController.State.PAUSED -> c.resume()
+                    ArCoreSessionController.State.RUNNING -> {}
+                    ArCoreSessionController.State.ERROR ->
+                        showFatal("ARCore error: ${c.lastError}")
+                }
+                glView.setArCoreController(arCoreController)
             }
         }
     }
 
     override fun onPause() {
         sensorController.stop()
-        cameraController.stop()
+        when (pipelineMode) {
+            CameraPipelineMode.CAMERAX -> cameraController.stop()
+            CameraPipelineMode.ARCORE -> arCoreController?.pause()
+        }
         glView.onPause()
         super.onPause()
     }
 
     override fun onDestroy() {
-        cameraController.stop()
+        when (pipelineMode) {
+            CameraPipelineMode.CAMERAX -> cameraController.stop()
+            CameraPipelineMode.ARCORE -> arCoreController?.close()
+        }
         glView.releaseRenderer()
         super.onDestroy()
     }
