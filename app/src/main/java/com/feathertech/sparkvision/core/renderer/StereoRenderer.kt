@@ -33,7 +33,9 @@ class StereoRenderer(
     private val onSurfaceTextureReady: (SurfaceTexture) -> Unit,
     private val onArCoreTextureReady: (Int) -> Unit = {},
     private val onFpsUpdate: (Float) -> Unit = {},
-    private val onGlInfo: (String) -> Unit = {}
+    private val onGlInfo: (String) -> Unit = {},
+    /** Called once per drawn frame (GL thread). Use for pose UI refresh pacing. */
+    private val onFrameTick: (glFrameIndex: Long, fps: Float) -> Unit = { _, _ -> }
 ) : GLSurfaceView.Renderer {
 
     companion object {
@@ -93,6 +95,7 @@ class StereoRenderer(
     private var frameCount = 0
     private var lastFpsTime = System.nanoTime()
     private var currentFps = 0f
+    private var glFrameIndex = 0L
 
     @Volatile
     var glRendererInfo: String = "—"
@@ -181,6 +184,7 @@ class StereoRenderer(
         drawEye(EyeCamera.Eye.RIGHT, eyeAspect, headRot, settings)
 
         frameCount++
+        glFrameIndex++
         val now = System.nanoTime()
         if (now - lastFpsTime >= 1_000_000_000L) {
             currentFps = frameCount * 1e9f / (now - lastFpsTime)
@@ -188,6 +192,8 @@ class StereoRenderer(
             lastFpsTime = now
             onFpsUpdate(currentFps)
         }
+        // Per-frame tick so UI can sample pose faster than the 1 Hz FPS callback.
+        onFrameTick(glFrameIndex, currentFps)
     }
 
     private fun updateCameraXTexture() {

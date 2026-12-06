@@ -59,6 +59,11 @@ class SpatialActivity : ComponentActivity() {
     private var surfaceTextureReady: SurfaceTexture? = null
     private var arCoreController: ArCoreSessionController? = null
     private var arCoreTextureId: Int = 0
+    /** Monotonic time of last overlay setText (UI thread). */
+    private var lastOverlayUpdateMonoNs: Long = 0L
+    private var lastDisplayedFps: Float = 0f
+    private var lastGlFrameIndex: Long = 0L
+    private var overlayUpdateCount: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -175,8 +180,19 @@ class SpatialActivity : ComponentActivity() {
                     }
                 }
             },
-            onFpsUpdate = { fps -> runOnUiThread { updateDebugOverlay(fps) } },
-            onGlInfo = { info -> runOnUiThread { statusOverlay.text = "GL: $info" } }
+            onFpsUpdate = { fps -> lastDisplayedFps = fps },
+            onGlInfo = { info -> runOnUiThread { statusOverlay.text = "GL: $info" } },
+            onFrameTick = { frameIdx, fps ->
+                lastGlFrameIndex = frameIdx
+                if (fps > 0f) lastDisplayedFps = fps
+                // Throttle UI to ~20 Hz so pose lag is visible as pose lag, not 1 Hz overlay lag.
+                val now = System.nanoTime()
+                if (now - lastOverlayUpdateMonoNs >= 50_000_000L) {
+                    lastOverlayUpdateMonoNs = now
+                    // Sample age on UI thread (same mono clock as publish), not GL-thread now.
+                    runOnUiThread { updateDebugOverlay(lastDisplayedFps) }
+                }
+            }
         )
 
         lifecycleScope.launch {
@@ -233,7 +249,7 @@ class SpatialActivity : ComponentActivity() {
         glView.setSensorOrientation(dbg.sensorOrientation)
     }
 
-    private fun updateDebugOverlay(fps: Float) {
+    private fun updateDebugOverlay(fps: Float, uiMonoNs: Long = System.nanoTime()) {
         when (pipelineMode) {
             CameraPipelineMode.CAMERAX -> {
                 val d = cameraController.debugInfo()
@@ -247,21 +263,26 @@ class SpatialActivity : ComponentActivity() {
             }
             CameraPipelineMode.ARCORE -> {
                 val c = arCoreController
-                val pose = c?.latestPose()
+                val tracker = c?.poseTracker
+                val pose = tracker?.latest()
+                val publishAgeMs = tracker?.publishAgeNs(uiMonoNs)?.let { it / 1_000_000f } ?: -1f
+                val pubIntervalMs = tracker?.lastPublishIntervalNs?.let { it / 1_000_000f } ?: -1f
+                overlayUpdateCount++
                 statusOverlay.text = buildString {
                     append("FPS ${"%.0f".format(fps)} | ARCORE | ${c?.state}")
                     append(" | track=${pose?.trackingState ?: c?.trackingState}")
                     append(" | valid=${pose?.isValid}")
                     append(" | tex=$arCoreTextureId")
+                    append("\nglF=$lastGlFrameIndex poseN=${tracker?.publishCount ?: 0} uiN=$overlayUpdateCount")
+                    append("\nage ${"%.1f".format(publishAgeMs)}ms pubΔ ${"%.1f".format(pubIntervalMs)}ms")
                     if (pose != null) {
                         append("\n${pose.positionString()}")
                         append("\n${pose.quaternionString()}")
                         append("\n${pose.eulerString()}")
-                        append(" | ts=${pose.timestampNs}")
                         if (pose.failureReason != null) append(" | fail=${pose.failureReason}")
                     }
                     if (c?.lastError != null) append("\nerr=${c.lastError}")
-                    append("\nTap=recenter · Long-press=exit · pose only (no anchors)")
+                    append("\nTap=recenter · Long-press=exit")
                 }
             }
         }

@@ -23,7 +23,8 @@ class SpatialGlSurfaceView @JvmOverloads constructor(
         onSurfaceTextureReady: (SurfaceTexture) -> Unit,
         onArCoreTextureReady: (Int) -> Unit = {},
         onFpsUpdate: (Float) -> Unit = {},
-        onGlInfo: (String) -> Unit = {}
+        onGlInfo: (String) -> Unit = {},
+        onFrameTick: (Long, Float) -> Unit = { _, _ -> }
     ) {
         setEGLContextClientVersion(3)
         preserveEGLContextOnPause = true
@@ -34,7 +35,8 @@ class SpatialGlSurfaceView @JvmOverloads constructor(
             onSurfaceTextureReady = onSurfaceTextureReady,
             onArCoreTextureReady = onArCoreTextureReady,
             onFpsUpdate = onFpsUpdate,
-            onGlInfo = onGlInfo
+            onGlInfo = onGlInfo,
+            onFrameTick = onFrameTick
         )
         stereoRenderer = renderer
         setRenderer(renderer)
