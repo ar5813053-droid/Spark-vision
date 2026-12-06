@@ -16,8 +16,11 @@ data class PoseData(
     val qy: Float,
     val qz: Float,
     val qw: Float,
+    /** Pitch degrees about Y (diagnostic). */
     val pitchDeg: Float,
+    /** Yaw degrees about Z (diagnostic). */
     val yawDeg: Float,
+    /** Roll degrees about X (diagnostic). */
     val rollDeg: Float,
     val timestampNs: Long,
     val trackingState: TrackingStateLabel,
@@ -47,7 +50,8 @@ data class PoseData(
         "qx ${"%.3f".format(qx)} qy ${"%.3f".format(qy)} qz ${"%.3f".format(qz)} qw ${"%.3f".format(qw)}"
 
     fun eulerString(): String =
-        "P ${"%.1f".format(pitchDeg)}°  Y ${"%.1f".format(yawDeg)}°  R ${"%.1f".format(rollDeg)}°"
+        // Convention: roll=X, pitch=Y, yaw=Z (see PoseMath)
+        "rollX ${"%.1f".format(rollDeg)}°  pitchY ${"%.1f".format(pitchDeg)}°  yawZ ${"%.1f".format(yawDeg)}°"
 }
 
 enum class TrackingStateLabel {
